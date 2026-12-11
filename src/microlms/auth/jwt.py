@@ -16,6 +16,7 @@ passed to ``create_app``::
         max_failed_logins=5,
         lockout_minutes=15,
         reset_token_expire_minutes=60,
+        management_reset_token_expire_minutes=7 * 24 * 60,
         password_policy=PasswordPolicy(
             min_length=8,
             require_uppercase=True,
@@ -79,7 +80,13 @@ single-use reset token and emits :class:`microlms.events.PasswordResetRequested`
 for the client project to deliver (the core sends no mail);
 ``POST /auth/reset-password`` consumes the token and sets the new password.
 Managers start the same flow for a user with
-``POST /auth/users/{user_id}/password-reset``.
+``POST /auth/users/{user_id}/password-reset``. Its token lives
+``management_reset_token_expire_minutes`` instead of
+``reset_token_expire_minutes``: the user did not ask for it and may open the
+mail days later, while a recovery is opened right after it is requested. A
+client sending its own set-your-password link (an invitation to a new
+account) issues it with :meth:`JwtAuthBackend.create_management_reset_token`
+for the same reason.
 """
 
 import uuid
@@ -214,6 +221,14 @@ class PasswordReset(BaseModel):
     new_password: str
 
 
+def _issue_reset_token(
+    session: Session, user_id: uuid.UUID, expire_minutes: int
+) -> tuple[str, datetime]:
+    """Issue a single-use reset token valid ``expire_minutes``, with its expiry."""
+    expires_at = datetime.now(UTC) + timedelta(minutes=expire_minutes)
+    return issue_password_reset_token(session, user_id, expires_at), expires_at
+
+
 class JwtAuthBackend:
     """Issue and validate signed JWT access tokens for email/password users."""
 
@@ -228,6 +243,7 @@ class JwtAuthBackend:
         max_failed_logins: int,
         lockout_minutes: int,
         reset_token_expire_minutes: int,
+        management_reset_token_expire_minutes: int,
         password_policy: PasswordPolicy,
     ) -> None:
         self._sessions = SessionIssuer(
@@ -241,20 +257,33 @@ class JwtAuthBackend:
         self._max_failed_logins = max_failed_logins
         self._lockout_minutes = lockout_minutes
         self._reset_token_expire_minutes = reset_token_expire_minutes
+        self._management_reset_token_expire_minutes = management_reset_token_expire_minutes
         self._password_policy = password_policy
 
     def create_password_reset_token(
         self, session: Session, user_id: uuid.UUID
     ) -> tuple[str, datetime]:
-        """Issue a single-use reset token and its expiry; the caller commits.
+        """Issue a single-use reset token the user asked for themselves, and
+        its expiry, ``reset_token_expire_minutes`` away; the caller commits.
 
         The token is random and stored server-side (as a digest), not a JWT:
         it works once, only the latest one issued for a user works, and
         setting the password by any path revokes it. Not being a JWT, it can
         never authenticate a request either.
         """
-        expires_at = datetime.now(UTC) + timedelta(minutes=self._reset_token_expire_minutes)
-        return issue_password_reset_token(session, user_id, expires_at), expires_at
+        return _issue_reset_token(session, user_id, self._reset_token_expire_minutes)
+
+    def create_management_reset_token(
+        self, session: Session, user_id: uuid.UUID
+    ) -> tuple[str, datetime]:
+        """Issue a single-use reset token on the user's behalf (a manager's
+        reset, a client's invitation to a new account), and its expiry,
+        ``management_reset_token_expire_minutes`` away; the caller commits.
+
+        The same token as :meth:`create_password_reset_token`, living longer
+        because the user did not ask for it and may open it days later.
+        """
+        return _issue_reset_token(session, user_id, self._management_reset_token_expire_minutes)
 
     def authenticate(self, session: Session, request: Request) -> AuthenticatedUser:
         return self._sessions.authenticate(session, request)
@@ -408,9 +437,10 @@ class JwtAuthBackend:
             """Send a user a password reset on their behalf, so the manager
             never learns the new password.
 
-            Issues the same single-use token as the self-service recovery and
-            emits :class:`microlms.events.PasswordResetRequested` for the
-            client project to deliver. Scoped like the management password
+            Issues the same single-use token as the self-service recovery,
+            valid ``management_reset_token_expire_minutes``, and emits
+            :class:`microlms.events.PasswordResetRequested` for the client
+            project to deliver. Scoped like the management password
             set: org-scoped actors only for accounts whose every organization
             is in their reach, never accounts holding a permission the actor
             lacks. 409 when the account is
@@ -429,7 +459,7 @@ class JwtAuthBackend:
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Account has no email to send a password reset to",
                 )
-            token, expires_at = self.create_password_reset_token(session, target.id)
+            token, expires_at = self.create_management_reset_token(session, target.id)
             queue_event(
                 session,
                 PasswordResetRequested(

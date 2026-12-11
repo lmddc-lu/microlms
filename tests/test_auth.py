@@ -57,6 +57,7 @@ def _jwt_backend(secret_key: str) -> "JwtAuthBackend":
         max_failed_logins=3,
         lockout_minutes=15,
         reset_token_expire_minutes=60,
+        management_reset_token_expire_minutes=7 * 24 * 60,
         password_policy=PasswordPolicy(
             min_length=8,
             require_uppercase=True,
@@ -528,6 +529,8 @@ def test_jwt_auth_login_loop(tmp_path: Path, database_url: str) -> None:
         assert reset_request.user_id == uuid.UUID(employee_id)
         assert reset_request.email == "emp@acme.example"
         assert reset_request.lang is None
+        # A recovery the user asked for is short-lived
+        assert reset_request.expires_at <= datetime.now(UTC) + timedelta(minutes=60)
 
         # An unknown email gets the identical response and emits nothing
         unknown = client.post("/auth/password-recovery", json={"email": "ghost@example.com"})
@@ -637,6 +640,8 @@ def test_jwt_auth_login_loop(tmp_path: Path, database_url: str) -> None:
         manager_reset = hooks.reset_requests[-1]
         assert manager_reset.user_id == uuid.UUID(employee_id)
         assert manager_reset.email == "emp@acme.example"
+        # The user did not ask for it, so it lives the management lifetime
+        assert manager_reset.expires_at > datetime.now(UTC) + timedelta(days=6)
         assert (
             client.post(
                 "/auth/reset-password",
