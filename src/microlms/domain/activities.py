@@ -5,6 +5,8 @@ package per language (``lms_activity_variant``). Content modules attach their
 imported packages to a variant and report satisfaction per variant; an
 activity is satisfied once any of its language variants is, and the
 enrollment completes once every activity of the course is satisfied.
+Each variant keeps the file name and import time of the package it plays,
+so authors can tell which file they last loaded into which language.
 An activity has a reference ``title`` plus optional per-language display
 titles (``lms_activity_translation``) that clients pick from.
 Content modules also record each launch, so clients can tell which
@@ -22,6 +24,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     delete,
     func,
@@ -90,6 +93,9 @@ class ActivityVariant(Base):
 
     ``module`` names the content module that owns the package ("scorm",
     "cmi5", ...) so clients know which launch surface applies.
+    ``package_filename`` and ``package_imported_at`` describe the package
+    last imported into the variant; both are None for variants without an
+    uploaded package (LTI links).
     """
 
     __tablename__ = "lms_activity_variant"
@@ -99,6 +105,8 @@ class ActivityVariant(Base):
     activity_id: Mapped[int] = mapped_column(ForeignKey("lms_activity.id"))
     lang: Mapped[str] = mapped_column(String(35))
     module: Mapped[str] = mapped_column(String(50))
+    package_filename: Mapped[str | None] = mapped_column(Text())
+    package_imported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ActivityProgress(Base):
@@ -294,6 +302,20 @@ def add_activity_variant(
         )
     variant = ActivityVariant(activity_id=activity.id, lang=lang, module=module)
     session.add(variant)
+    session.flush()
+    return variant
+
+
+def record_variant_package(
+    session: Session, variant_id: int, filename: str, imported_at: datetime
+) -> ActivityVariant:
+    """Stamp the file name and import time of the package a variant now plays.
+
+    Content modules call it whenever they import or replace a variant's package.
+    """
+    variant = get_activity_variant(session, variant_id)
+    variant.package_filename = filename
+    variant.package_imported_at = imported_at
     session.flush()
     return variant
 

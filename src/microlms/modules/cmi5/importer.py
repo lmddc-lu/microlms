@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from io import BytesIO
 from xml.etree import ElementTree
 
@@ -26,6 +27,7 @@ from microlms.domain.activities import (
     create_activity,
     get_activity,
     get_module_variant,
+    record_variant_package,
 )
 from microlms.domain.courses import get_course
 from microlms.domain.languages import ensure_language_tag
@@ -242,6 +244,8 @@ def import_package(
     session: Session,
     storage: StorageBackend,
     zip_bytes: bytes,
+    filename: str,
+    imported_at: datetime,
     course_id: int,
     activity_id: int | None,
     lang: str,
@@ -251,6 +255,7 @@ def import_package(
     With ``activity_id`` the package becomes the ``lang`` variant of that
     activity (raising ActivityLanguageExistsError when taken); without it a
     new activity titled from the course structure is appended to the course.
+    The upload's ``filename`` and ``imported_at`` are stamped on the variant.
     """
     with _open_package(zip_bytes) as (archive, parsed):
         # Validate the target before creating anything so a bad request
@@ -266,12 +271,18 @@ def import_package(
                     f"Activity {activity_id} does not belong to course {course_id}"
                 )
         variant = add_activity_variant(session, activity.id, lang, MODULE_NAME)
+        record_variant_package(session, variant.id, filename, imported_at)
         aus = _store_package(session, storage, archive, parsed, variant.id)
     return _import_result(course.id, activity.id, variant, aus)
 
 
 def replace_package(
-    session: Session, storage: StorageBackend, zip_bytes: bytes, variant_id: int
+    session: Session,
+    storage: StorageBackend,
+    zip_bytes: bytes,
+    filename: str,
+    imported_at: datetime,
+    variant_id: int,
 ) -> ReplaceResult:
     """Replace the package of a cmi5 variant, keeping the variant itself.
 
@@ -280,9 +291,11 @@ def replace_package(
     (satisfaction, launches) is kept. Raises ActivityVariantModuleError when
     another module plays the variant. The old package files stay in storage:
     the caller deletes ``stale_prefixes`` once the transaction has committed.
+    The upload's ``filename`` and ``imported_at`` are stamped on the variant.
     """
     with _open_package(zip_bytes) as (archive, parsed):
         variant = get_module_variant(session, variant_id, MODULE_NAME)
+        record_variant_package(session, variant.id, filename, imported_at)
         activity = get_activity(session, variant.activity_id)
         stale_prefixes = _delete_variant_rows(session, variant.id)
         aus = _store_package(session, storage, archive, parsed, variant.id)

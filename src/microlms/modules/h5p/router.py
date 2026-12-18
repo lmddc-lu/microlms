@@ -45,6 +45,7 @@ from microlms.api.deps import (
     require_scoped_permission,
 )
 from microlms.api.serving import serve_package_file
+from microlms.api.uploads import package_filename
 from microlms.authz import Permission
 from microlms.domain.activities import (
     ActivityLanguageExistsError,
@@ -186,7 +187,14 @@ def build_router() -> APIRouter:
         get_course_in_scope(session, scope, course_id)
         try:
             result = import_package(
-                session, storage, await file.read(), course_id, activity_id, lang
+                session,
+                storage,
+                await file.read(),
+                package_filename(file),
+                datetime.now(UTC),
+                course_id,
+                activity_id,
+                lang,
             )
         except (H5pImportError, InvalidLanguageTagError) as error:
             raise HTTPException(
@@ -232,7 +240,14 @@ def build_router() -> APIRouter:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
         get_course_in_scope(session, scope, _course_id_for_variant(session, variant))
         try:
-            replaced = replace_package(session, storage, await file.read(), variant.id)
+            replaced = replace_package(
+                session,
+                storage,
+                await file.read(),
+                package_filename(file),
+                datetime.now(UTC),
+                variant.id,
+            )
         except H5pImportError as error:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)

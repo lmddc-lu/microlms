@@ -91,6 +91,9 @@ CourseArchiveScope = Annotated[
 CourseDeleteScope = Annotated[
     ManagementScope, Depends(require_scoped_permission(Permission.COURSE_DELETE))
 ]
+ContentImportScope = Annotated[
+    ManagementScope, Depends(require_scoped_permission(Permission.CONTENT_IMPORT))
+]
 
 
 class CourseUpdate(BaseModel):
@@ -190,6 +193,21 @@ class ActivityRead(BaseModel):
     translations: list[ActivityTranslationRead]
 
 
+class VariantPackageRead(BaseModel):
+    """Which package file a language variant plays, for content importers."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # The ActivityVariant id; the field names mirror its columns
+    id: int
+    activity_id: int
+    lang: str
+    # File name and import time of the package last imported into the
+    # variant; None when not recorded or without an uploaded package (LTI links)
+    package_filename: str | None
+    package_imported_at: datetime | None
+
+
 class ActivityRename(BaseModel):
     title: str
 
@@ -267,6 +285,22 @@ def read_course_activities(
     order; same visibility as the course detail endpoint."""
     course = get_readable_course(session, current_user, permissions, course_id)
     return read_course_activities_for(session, current_user, course.id)
+
+
+@router.get("/{course_id}/activities/packages")
+def read_course_variant_packages(
+    session: SessionDep, scope: ContentImportScope, course_id: int
+) -> list[VariantPackageRead]:
+    """The package file and import time of every language variant of a course,
+    in course order, so importers can tell which file they last loaded where.
+    Only content importers read it; org-scoped importers only reach courses
+    their org owns."""
+    get_course_in_scope(session, scope, course_id)
+    return [
+        VariantPackageRead.model_validate(variant)
+        for activity in list_course_activities(session, course_id)
+        for variant in activity.variants
+    ]
 
 
 @router.patch("/{course_id}/activities/{activity_id}")

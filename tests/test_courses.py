@@ -252,6 +252,19 @@ def test_multi_activity_course_and_language_variants(tmp_path: Path, database_ur
             ("fr", "scorm"),
         ]
         assert [v["lang"] for v in activities[1]["variants"]] == ["en"]
+        # Content importers read which file each variant plays and when it was
+        # imported; learners do not
+        packages_url = f"/api/v1/courses/{course_id}/activities/packages"
+        assert client.get(packages_url, headers=learner_headers).status_code == 403
+        assert "package_filename" not in activities[0]["variants"][0]
+        packages = client.get(packages_url, headers=admin_headers).json()
+        assert [(p["activity_id"], p["lang"], p["package_filename"]) for p in packages] == [
+            (activity_1, "en", "pkg.zip"),
+            (activity_1, "fr", "pkg.zip"),
+            (activity_2, "en", "pkg.zip"),
+        ]
+        fr_imported_at = packages[1]["package_imported_at"]
+        assert fr_imported_at is not None
         assert [a["satisfied"] for a in activities] == [False, False]
         assert [a["last_launched_at"] for a in activities] == [None, None]
 
@@ -410,7 +423,7 @@ def test_multi_activity_course_and_language_variants(tmp_path: Path, database_ur
         suspended = client.post(f"/api/v1/scorm/scos/{fr_sco}/launch", headers=learner_headers)
         suspended_token = suspended.json()["player_url"].rsplit("/", 1)[-1]
         replace_url = f"/api/v1/scorm/variants/{fr_variant}/package"
-        new_package = {"file": ("pkg.zip", scorm_zip(SCORM_MANIFEST), "application/zip")}
+        new_package = {"file": ("pkg-v2.zip", scorm_zip(SCORM_MANIFEST), "application/zip")}
         assert (
             client.put(replace_url, headers=learner_headers, files=new_package).status_code == 403
         )
@@ -449,6 +462,13 @@ def test_multi_activity_course_and_language_variants(tmp_path: Path, database_ur
             f"/api/v1/courses/{course_id}/activities", headers=learner_headers
         ).json()
         assert [a["satisfied"] for a in activities] == [True, True]
+        # The variant now names the replacement file and its import time
+        packages = client.get(packages_url, headers=admin_headers).json()
+        fr_read = next(p for p in packages if p["id"] == fr_variant)
+        assert fr_read["package_filename"] == "pkg-v2.zip"
+        assert datetime.fromisoformat(fr_read["package_imported_at"]) > datetime.fromisoformat(
+            fr_imported_at
+        )
         assert (
             client.get("/api/v1/enrollments/me", headers=learner_headers).json()[0]["status"]
             == "completed"
